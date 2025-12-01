@@ -1,1 +1,369 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Minimal Continuous Snake — Auto Move</title>
+<style>
+  html,body{height:100%;margin:0;background:#071126;display:flex;align-items:center;justify-content:center;font-family:system-ui,Segoe UI,Roboto,Arial}
+  #wrap{position:relative;width:900px;height:600px;box-shadow:0 8px 30px rgba(0,0,0,.6);border-radius:12px;overflow:hidden;background:#071126}
+  canvas{display:block;width:100%;height:100%;}
+  #startBtn{
+    position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);z-index:3;
+    padding:14px 22px;border-radius:10px;border:none;background:#7ce6c0;color:#052027;font-weight:700;font-size:16px;cursor:pointer;
+    box-shadow:0 6px 18px rgba(124,230,192,.12);
+  }
+  #startBtn:active{transform:translate(-50%,-50%) scale(.99)}
+  #startBtn:focus{outline:0}
+  @media (max-width:920px){#wrap{width:95vw;height:60vh}}
+</style>
+</head>
+<body>
+  <div id="wrap">
+    <canvas id="c"></canvas>
+    <button id="startBtn">Play</button>
+  </div>
 
+<script>
+(() => {
+  const canvas = document.getElementById('c');
+  const ctx = canvas.getContext('2d', { alpha: false });
+
+  function resize() {
+    const rect = canvas.getBoundingClientRect();
+    canvas.width = Math.round(rect.width * devicePixelRatio);
+    canvas.height = Math.round(rect.height * devicePixelRatio);
+    ctx.setTransform(devicePixelRatio,0,0,devicePixelRatio,0,0);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  let running = false;
+  let lastTime = null;
+  let score = 0;
+  let scoreBlink = 0;  // seconds left to blink red
+
+  const head = {
+    x: canvas.width / (2 * devicePixelRatio),
+    y: canvas.height / (2 * devicePixelRatio),
+    angle: 0,
+    speed: 200,              // slower forward speed
+    radius: 8,
+  };
+
+  const path = [];
+  let targetLength = 200;
+  const defaultStartLength = 200;
+
+  let orbs = [];
+
+  const keys = { a:false, d:false };
+
+  const ROT_SPEED = Math.PI * 2.1;
+  const SEG_DRAW_GAP = 2.6;
+
+  window.addEventListener('keydown', e => {
+    if (e.key === 'a' || e.key === 'A') keys.a = true;
+    if (e.key === 'd' || e.key === 'D') keys.d = true;
+    if (running && ['a','A','d','D'].includes(e.key)) e.preventDefault();
+  });
+  window.addEventListener('keyup', e => {
+    if (e.key === 'a' || e.key === 'A') keys.a = false;
+    if (e.key === 'd' || e.key === 'D') keys.d = false;
+  });
+
+  function rand(min, max){ return Math.random()*(max-min)+min; }
+  function dist(ax,ay,bx,by){ return Math.hypot(ax-bx, ay-by); }
+
+  function spawnOrb() {
+  const pad = 18;
+  const W = canvas.width/devicePixelRatio, H = canvas.height/devicePixelRatio;
+
+  for (let i = 0; i < 200; i++) {
+    const x = rand(pad, W-pad);
+    const y = rand(pad, H-pad);
+    if (dist(x,y,head.x,head.y) < 50) continue;
+
+    return { 
+  x, 
+  y, 
+  r: 8, 
+  respawnTime: 0,
+
+  // NEW VALUES:
+  life: 0,          // how long the orb has existed
+  maxLife: 8,       // dies at 8 seconds
+  maxGlow: 3        // starting glow size multiplier
+};
+
+  }
+
+  return { x: W/2, y: H/2, r: 10, respawnTime: 0 };
+}
+
+
+
+  function reset() {
+    const W = canvas.width/devicePixelRatio, H = canvas.height/devicePixelRatio;
+    head.x = W/2; head.y = H/2;
+    head.angle = rand(0, Math.PI*2);
+    head.speed = 190;
+    path.length = 0;
+    path.push({x: head.x, y: head.y});
+    targetLength = defaultStartLength;
+    score = 0;
+    orbs = [ spawnOrb(), spawnOrb(), spawnOrb() ];
+    lastTime = null;
+  }
+
+  function drawBackground() {
+    const W = canvas.width/devicePixelRatio, H = canvas.height/devicePixelRatio;
+
+    const g = ctx.createLinearGradient(0,0,0,H);
+    g.addColorStop(0,'#071126');
+    g.addColorStop(1,'#051520');
+    ctx.fillStyle = g;
+    ctx.fillRect(0,0,W,H);
+  }
+
+  function drawOrb(orb) {
+  // If orb is respawning, do nothing
+  if (orb.respawnTime > 0) return;
+
+  // Calculate glow shrink factor (from 1 → 0 as life goes to maxLife)
+  const t = Math.min(1, orb.life / orb.maxLife);
+  const glowScale = orb.maxGlow * (1 - t);
+
+  // --- NEW: Make orb blink in last 3 seconds ---
+  let blink = 1;
+  if (orb.maxLife - orb.life <= 3) {
+    // flash 6 times per second
+    blink = Math.sin(performance.now() * 0.02) > 0 ? 1 : 0.2;
+  }
+
+  // Glow
+  ctx.beginPath();
+  ctx.fillStyle = `rgba(255,255,255,${0.15 * blink})`;
+  ctx.arc(orb.x, orb.y, orb.r * glowScale, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Core orb
+  ctx.beginPath();
+  ctx.fillStyle = `rgba(255,255,255,${1 * blink})`;
+  ctx.arc(orb.x, orb.y, orb.r, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+
+
+
+  function measurePathLength() {
+    let L = 0;
+    for (let i=1;i<path.length;i++){
+      L += dist(path[i].x,path[i].y, path[i-1].x,path[i-1].y);
+    }
+    return L;
+  }
+
+  function getPointAtDistance(d) {
+    if (path.length === 0) return {x: head.x, y: head.y};
+    let acc = 0;
+    for (let i=1;i<path.length;i++){
+      const seg = dist(path[i].x,path[i].y, path[i-1].x,path[i-1].y);
+      if (acc + seg >= d) {
+        const t = (d-acc)/seg;
+        return {
+          x: path[i-1].x + (path[i].x-path[i-1].x)*t,
+          y: path[i-1].y + (path[i].y-path[i-1].y)*t
+        };
+      }
+      acc += seg;
+    }
+    return path[path.length-1];
+  }
+
+  function drawSnake() {
+    const total = measurePathLength();
+    const sampleGap = SEG_DRAW_GAP;
+    let remaining = Math.min(total, targetLength + 2);
+
+    const samples = [];
+    let distAlong = Math.max(0, total - remaining);
+
+    while (distAlong < total) {
+      samples.push(getPointAtDistance(distAlong));
+      distAlong += sampleGap;
+    }
+
+    for (let i=0;i<samples.length;i++){
+      const t = i / Math.max(1, samples.length-1);
+      const r = Math.max(2.6, head.radius * (0.8 + 0.9 * t));
+      ctx.beginPath();
+      ctx.fillStyle = `rgba(124,230,192,${0.5+0.5*t})`;
+      ctx.arc(samples[i].x, samples[i].y, r, 0, Math.PI*2);
+      ctx.fill();
+    }
+
+    ctx.beginPath();
+    ctx.fillStyle = '#ffffff';
+    ctx.arc(head.x, head.y, head.radius*0.9, 0, Math.PI*2);
+    ctx.fill();
+  }
+
+  function drawHUD() {
+    const W = canvas.width / devicePixelRatio;
+
+    ctx.textAlign = 'center';
+
+    ctx.font = '16px system-ui,Segoe UI,Roboto,Arial';
+    ctx.fillStyle = scoreBlink > 0 ? 'rgba(255,60,60,1)' : 'rgba(255,255,255,0.92)';
+
+    ctx.fillText('Score: ' + score, W / 2, 28);
+
+    ctx.font = '14px system-ui,Segoe UI,Roboto,Arial';
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillText('(' + Math.round(targetLength) + ' bytes)', W / 2, 50);
+}
+
+
+  function checkOrbCollision() {
+  for (let i = 0; i < orbs.length; i++) {
+    const o = orbs[i];
+
+    // If this orb is waiting to respawn, reduce timer
+    if (o.respawnTime > 0) {
+      o.respawnTime -= 1 / 60;   // approx per-frame decrement
+      if (o.respawnTime <= 0) {
+        orbs[i] = spawnOrb();
+      }
+      continue;
+    }
+
+    // Collision check
+    if (dist(head.x, head.y, o.x, o.y) < o.r + head.radius*0.9) {
+      score++;
+      targetLength += 55 + Math.random()*40;
+
+      // Make this orb disappear and set a respawn delay
+      o.x = -9999;   // move offscreen while inactive
+      o.y = -9999;
+      o.respawnTime = rand(0.5, 1.0); // random delay between 0.5–1 sec
+    }
+  }
+}
+
+
+
+  function checkWallCollision() {
+    const W = canvas.width/devicePixelRatio, H = canvas.height/devicePixelRatio;
+    return (
+      head.x - head.radius < 0 ||
+      head.x + head.radius > W ||
+      head.y - head.radius < 0 ||
+      head.y + head.radius > H
+    );
+  }
+
+  function step(ts) {
+    if (!running) return;
+    if (!lastTime) lastTime = ts;
+    const dt = Math.min(0.04, (ts - lastTime) / 1000);
+    lastTime = ts;
+
+    if (keys.a) head.angle -= ROT_SPEED * dt;
+    if (keys.d) head.angle += ROT_SPEED * dt;
+
+    head.x += Math.cos(head.angle) * head.speed * dt;
+    head.y += Math.sin(head.angle) * head.speed * dt;
+
+    const last = path[path.length-1];
+    if (dist(last.x,last.y, head.x, head.y) > 0.5)
+      path.push({x: head.x, y: head.y});
+
+    let totalLen = measurePathLength();
+    while (path.length>2 && totalLen > targetLength + 12) {
+      const seg = dist(path[1].x,path[1].y, path[0].x,path[0].y);
+      path.shift();
+      totalLen -= seg;
+    }
+
+    checkOrbCollision();
+    const hitWall = checkWallCollision();
+
+    drawBackground();
+    drawSnake();            // snake first
+    // Update orb lifetimes and auto-kill after 8 seconds
+for (let o of orbs) {
+
+  // Skip aging if orb is currently in respawn cooldown
+  if (o.respawnTime > 0) continue;
+
+  o.life += dt;
+
+  // If orb expired
+  if (o.life >= o.maxLife) {
+    
+    // --- PENALTY: lose 1 score and shorten snake ---
+  score = Math.max(0, score - 1);
+  targetLength = Math.max(50, targetLength - 55); 
+  scoreBlink = 0.25; // blink red for 0.25 seconds
+    
+    // Replace it with a fresh orb
+    const i = orbs.indexOf(o);
+    if (i !== -1) orbs[i] = spawnOrb();
+  }
+}
+
+    orbs.forEach(o => drawOrb(o));   // orbs on top
+    drawHUD();
+    
+    if (scoreBlink > 0) scoreBlink -= dt;
+
+
+    if (hitWall) {
+      running = false;
+      ctx.save();
+      ctx.fillStyle = 'rgba(0,0,0,0.45)';
+      ctx.fillRect(0,0,canvas.width/devicePixelRatio,canvas.height/devicePixelRatio);
+      ctx.fillStyle = '#ffffff';
+      ctx.font = '40px system-ui,Segoe UI,Roboto,Arial';
+      ctx.textAlign = 'center';
+      ctx.fillText('Game Over', canvas.width/devicePixelRatio/2, canvas.height/devicePixelRatio/2 - 50);
+      ctx.font = '18px system-ui,Segoe UI,Roboto,Arial';
+      ctx.fillText('Score: ' + score, canvas.width/devicePixelRatio/2, canvas.height/devicePixelRatio/2 + 50);
+      ctx.restore();
+      document.getElementById('startBtn').style.display = 'block';
+      return;
+    }
+
+    requestAnimationFrame(step);
+  }
+
+  const startBtn = document.getElementById('startBtn');
+  startBtn.addEventListener('click', () => {
+    startBtn.style.display = 'none';
+    reset();
+    running = true;
+    lastTime = null;
+    requestAnimationFrame(step);
+  });
+
+  function titleScreen() {
+    drawBackground();
+    ctx.fillStyle = '#dffaf1';
+    ctx.font = '28px system-ui,Segoe UI,Roboto,Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText('CYBERCOIL', canvas.width/devicePixelRatio/2, canvas.height/devicePixelRatio/2 - 60);
+    ctx.font = '14px system-ui,Segoe UI,Roboto,Arial';
+    ctx.fillStyle = 'rgba(255,255,255,0.7)';
+    ctx.fillText('A/D to rotate', canvas.width/devicePixelRatio/2, canvas.height/devicePixelRatio/2 - -50);
+    ctx.fillText('Collect orbs and avoid the walls!', canvas.width/devicePixelRatio/2, canvas.height/devicePixelRatio/2 - 35);
+    ctx.fillStyle = 'rgba(255,255,255,0.45)';
+    
+  }
+
+  titleScreen();
+})();
+</script>
+</body>
+</html>
